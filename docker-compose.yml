@@ -1,0 +1,100 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=sqlite:////app/data/startup_radar.db
+      - LLM_PROVIDER=${LLM_PROVIDER:-mistral}
+      - MISTRAL_API_KEY=${MISTRAL_API_KEY}
+      - MISTRAL_MODEL=${MISTRAL_MODEL:-mistral-small-latest}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
+      - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0.3}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-mistral}
+      - MISTRAL_EMBED_MODEL=${MISTRAL_EMBED_MODEL:-mistral-embed}
+      - EMBED_BATCH_SIZE=${EMBED_BATCH_SIZE:-32}
+      - EMBED_CONCURRENCY=${EMBED_CONCURRENCY:-4}
+      - SERPAPI_KEY=${SERPAPI_KEY}
+      - TAVILY_API_KEY=${TAVILY_API_KEY}
+      - BRAVE_API_KEY=${BRAVE_API_KEY}
+      - BING_API_KEY=${BING_API_KEY}
+      - RATE_LIMIT_PER_DOMAIN=${RATE_LIMIT_PER_DOMAIN:-5}
+      - MAX_WORKERS=${MAX_WORKERS:-8}
+      - MAX_CONCURRENT_SEARCHES=${MAX_CONCURRENT_SEARCHES:-16}
+      - MAX_CONCURRENT_FETCHES=${MAX_CONCURRENT_FETCHES:-12}
+      - MAX_CONCURRENT_EXTRACTIONS=${MAX_CONCURRENT_EXTRACTIONS:-4}
+      - MAX_CONCURRENT_LLM_CALLS=${MAX_CONCURRENT_LLM_CALLS:-4}
+      - MAX_CONCURRENT_SECONDARY_CALLS=${MAX_CONCURRENT_SECONDARY_CALLS:-8}
+      - CONTINUOUS_MODE=${CONTINUOUS_MODE:-false}
+      - RUN_INTERVAL_MINUTES=${RUN_INTERVAL_MINUTES:-180}
+      - AUTO_SEED_MAX_TOPICS=${AUTO_SEED_MAX_TOPICS:-30}
+      - AUTO_SEED_SOURCES=${AUTO_SEED_SOURCES:-producthunt,hn,github,news}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    volumes:
+      - ./backend/data:/app/data
+      - ./shared:/app/shared
+    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
+
+  worker:
+    build:
+      context: ./worker
+      dockerfile: Dockerfile
+    environment:
+      - DATABASE_URL=sqlite:////app/data/startup_radar.db
+      - LLM_PROVIDER=${LLM_PROVIDER:-mistral}
+      - MISTRAL_API_KEY=${MISTRAL_API_KEY}
+      - MISTRAL_MODEL=${MISTRAL_MODEL:-mistral-small-latest}
+      - OPENAI_API_KEY=${OPENAI_API_KEY}
+      - LLM_MODEL=${LLM_MODEL:-gpt-4o-mini}
+      - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0.3}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-mistral}
+      - MISTRAL_EMBED_MODEL=${MISTRAL_EMBED_MODEL:-mistral-embed}
+      - EMBED_BATCH_SIZE=${EMBED_BATCH_SIZE:-32}
+      - EMBED_CONCURRENCY=${EMBED_CONCURRENCY:-4}
+      - SERPAPI_KEY=${SERPAPI_KEY}
+      - TAVILY_API_KEY=${TAVILY_API_KEY}
+      - BRAVE_API_KEY=${BRAVE_API_KEY}
+      - BING_API_KEY=${BING_API_KEY}
+      - RATE_LIMIT_PER_DOMAIN=${RATE_LIMIT_PER_DOMAIN:-5}
+      - MAX_WORKERS=${MAX_WORKERS:-8}
+      - MAX_CONCURRENT_SEARCHES=${MAX_CONCURRENT_SEARCHES:-16}
+      - MAX_CONCURRENT_FETCHES=${MAX_CONCURRENT_FETCHES:-12}
+      - MAX_CONCURRENT_EXTRACTIONS=${MAX_CONCURRENT_EXTRACTIONS:-4}
+      - MAX_CONCURRENT_LLM_CALLS=${MAX_CONCURRENT_LLM_CALLS:-4}
+      - MAX_CONCURRENT_SECONDARY_CALLS=${MAX_CONCURRENT_SECONDARY_CALLS:-8}
+      - ENABLE_GITHUB_COLLECTOR=${ENABLE_GITHUB_COLLECTOR:-true}
+      - ENABLE_PRODUCTHUNT_COLLECTOR=${ENABLE_PRODUCTHUNT_COLLECTOR:-false}
+      - ENABLE_HN_COLLECTOR=${ENABLE_HN_COLLECTOR:-true}
+      - ENABLE_APPSTORE_COLLECTOR=${ENABLE_APPSTORE_COLLECTOR:-true}
+      - ENABLE_NEWS_COLLECTOR=${ENABLE_NEWS_COLLECTOR:-true}
+      - ENABLE_CORPORATE_COLLECTOR=${ENABLE_CORPORATE_COLLECTOR:-false}
+      - GITHUB_TOKEN=${GITHUB_TOKEN}
+      - PRODUCT_HUNT_TOKEN=${PRODUCT_HUNT_TOKEN}
+      - CONTINUOUS_MODE=${CONTINUOUS_MODE:-false}
+      - RUN_INTERVAL_MINUTES=${RUN_INTERVAL_MINUTES:-180}
+      - AUTO_SEED_MAX_TOPICS=${AUTO_SEED_MAX_TOPICS:-30}
+      - AUTO_SEED_SOURCES=${AUTO_SEED_SOURCES:-producthunt,hn,github,news}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - PYTHONPATH=/app
+    volumes:
+      - ./backend/data:/app/data
+      - ./shared:/app/shared
+    depends_on:
+      - backend
+    command: python -m gsr_worker.main
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - NEXT_PUBLIC_API_URL=http://localhost:8000
+    depends_on:
+      - backend
+    command: npm run dev
+
