@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
-import { api, Run } from '@/lib/api'
+import { useRouter } from 'next/navigation'
+import { api, Run, cancelRun, deleteRun } from '@/lib/api'
 
 export default function RunsPage() {
   const [runs, setRuns] = useState<Run[]>([])
@@ -40,6 +41,10 @@ export default function RunsPage() {
     }
   }, [])
 
+  const router = useRouter()
+  const [deleting, setDeleting] = useState<number | null>(null)
+  const [cancelling, setCancelling] = useState<number | null>(null)
+
   const getStatusColor = (status: string) => {
     switch (status) {
       case 'completed':
@@ -48,8 +53,41 @@ export default function RunsPage() {
         return 'bg-blue-100 text-blue-800'
       case 'failed':
         return 'bg-red-100 text-red-800'
+      case 'cancelled':
+        return 'bg-yellow-100 text-yellow-800'
       default:
         return 'bg-gray-100 text-gray-800'
+    }
+  }
+
+  const handleCancel = async (runId: number) => {
+    if (!confirm('Are you sure you want to cancel this run?')) return
+    setCancelling(runId)
+    try {
+      await cancelRun(runId)
+      // Refresh the runs list
+      const res = await api.get('/runs')
+      setRuns(res.data)
+    } catch (err) {
+      console.error('Error cancelling run:', err)
+      alert('Failed to cancel run')
+    } finally {
+      setCancelling(null)
+    }
+  }
+
+  const handleDelete = async (runId: number) => {
+    if (!confirm('Are you sure you want to delete this run? This action cannot be undone.')) return
+    setDeleting(runId)
+    try {
+      await deleteRun(runId)
+      // Remove from list
+      setRuns(runs.filter(r => r.id !== runId))
+    } catch (err: any) {
+      console.error('Error deleting run:', err)
+      alert(err.response?.data?.detail || 'Failed to delete run')
+    } finally {
+      setDeleting(null)
     }
   }
 
@@ -123,12 +161,32 @@ export default function RunsPage() {
                     {new Date(run.created_at).toLocaleDateString()}
                   </td>
                   <td className="px-6 py-4 whitespace-nowrap text-sm">
-                    <Link
-                      href={`/runs/${run.id}`}
-                      className="text-primary-600 hover:text-primary-800"
-                    >
-                      View
-                    </Link>
+                    <div className="flex items-center gap-2">
+                      <Link
+                        href={`/runs/${run.id}`}
+                        className="text-primary-600 hover:text-primary-800"
+                      >
+                        View
+                      </Link>
+                      {(run.status === 'pending' || run.status === 'running') && (
+                        <button
+                          onClick={() => handleCancel(run.id)}
+                          disabled={cancelling === run.id}
+                          className="text-orange-600 hover:text-orange-800 disabled:opacity-50"
+                        >
+                          {cancelling === run.id ? 'Cancelling...' : 'Cancel'}
+                        </button>
+                      )}
+                      {run.status !== 'running' && (
+                        <button
+                          onClick={() => handleDelete(run.id)}
+                          disabled={deleting === run.id}
+                          className="text-red-600 hover:text-red-800 disabled:opacity-50"
+                        >
+                          {deleting === run.id ? 'Deleting...' : 'Delete'}
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))}

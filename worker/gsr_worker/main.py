@@ -9,9 +9,10 @@ from datetime import datetime
 from sqlmodel import Session, select
 from gsr_worker.db import get_session
 from gsr_worker.db.models import Run, RunStatus
-from gsr_worker.pipeline import DiscoveryPipeline
+from gsr_worker.pipeline import DiscoveryPipeline, RunCancelledError
 from gsr_worker.continuous.scheduler import ContinuousScheduler
 from gsr_worker.observability_progress import ProgressMonitor
+from gsr_worker.db.write_queue import get_write_queue
 from gsr_worker import settings
 import json
 
@@ -51,33 +52,44 @@ async def worker_loop(worker_id: int):
                 continue
 
             logger.info("Worker shard %s processing run %s", worker_id, run_id)
+            write_queue = get_write_queue()
+            
             try:
                 await pipeline.process_run(run_id)
+                # Check if run was cancelled during processing
                 with next(get_session()) as session:
-                    db_run = session.get(Run, run_id)
-                    if db_run:
-                        db_run.status = RunStatus.COMPLETED
-                        db_run.completed_at = datetime.utcnow()
-                        db_run.current_stage = "completed"
-                        db_run.progress_percent = 100
-                        session.add(db_run)
-                        session.commit()
+                    run = session.get(Run, run_id)
+                    if run and run.status == RunStatus.CANCELLED:
+                        logger.info("Run %s was cancelled during processing", run_id)
+                        continue
+                # Use queue for completion update
+                await write_queue.update_run(run_id, {
+                    "status": RunStatus.COMPLETED,
+                    "completed_at": datetime.utcnow(),
+                    "current_stage": "completed",
+                    "progress_percent": 100,
+                })
                 logger.info("Run %s completed successfully", run_id)
+            except RunCancelledError:
+                logger.info("Run %s was cancelled", run_id)
+                # Status already set to CANCELLED by the API endpoint
             except Exception as exc:
                 logger.error("Error processing run %s: %s", run_id, exc, exc_info=True)
-                with next(get_session()) as session:
-                    db_run = session.get(Run, run_id)
-                    if db_run:
-                        db_run.status = RunStatus.FAILED
-                        db_run.current_stage = "failed"
-                        session.add(db_run)
-                        session.commit()
+                # Use queue for failure update
+                await write_queue.update_run(run_id, {
+                    "status": RunStatus.FAILED,
+                    "current_stage": "failed",
+                })
         except Exception as loop_error:
             logger.error("Worker shard %s loop error: %s", worker_id, loop_error, exc_info=True)
             await asyncio.sleep(5)
 
 
 async def worker_main():
+    # Start database write queue writer
+    write_queue = get_write_queue()
+    await write_queue.start_writer()
+    
     scheduler = ContinuousScheduler()
     worker_tasks = [
         asyncio.create_task(worker_loop(idx))
@@ -94,6 +106,7 @@ async def worker_main():
     finally:
         scheduler.stop()
         progress_monitor.stop()
+        await write_queue.stop_writer()
 
 
 if __name__ == "__main__":

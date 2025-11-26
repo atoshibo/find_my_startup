@@ -16,6 +16,7 @@ from sqlmodel import select
 
 from gsr_worker.db.database import get_session
 from gsr_worker.db import models
+from gsr_worker.db.write_queue import get_write_queue
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,8 @@ class ProgressMonitor:
                 continue
 
     async def _tick(self) -> None:
+        write_queue = get_write_queue()
+        
         with next(get_session()) as session:
             running_runs = session.exec(
                 select(models.Run).where(models.Run.status == models.RunStatus.RUNNING)
@@ -59,36 +62,40 @@ class ProgressMonitor:
 
             for run in running_runs:
                 metrics = self._collect_metrics(session, run.id)
-                run.queries_generated = metrics["queries"]
-                run.pages_fetched = metrics["pages_fetched"]
-                run.pages_blocked = metrics["pages_blocked"]
-                run.pages_parsed = metrics["pages_parsed"]
-                run.startups_extracted = metrics["startups"]
-                run.clusters_formed = metrics["clusters"]
-                run.last_heartbeat_at = datetime.utcnow()
-                run.updated_at = datetime.utcnow()
-
+                
                 stage_timings = self._deserialize_stage_timings(run.stage_timings)
-                run.progress_percent = self._calculate_progress(
+                progress_percent = self._calculate_progress(
                     stage_timings,
                     run.current_stage,
                 )
-                run.stage_timings = json.dumps(stage_timings)
-                session.add(run)
+                
+                # Queue the update instead of direct write
+                update_data = {
+                    "queries_generated": metrics["queries"],
+                    "pages_fetched": metrics["pages_fetched"],
+                    "pages_blocked": metrics["pages_blocked"],
+                    "pages_parsed": metrics["pages_parsed"],
+                    "startups_extracted": metrics["startups"],
+                    "clusters_formed": metrics["clusters"],
+                    "progress_percent": progress_percent,
+                    "last_heartbeat_at": datetime.utcnow(),
+                    "stage_timings": json.dumps(stage_timings),
+                }
+                
+                # Use queue for write (non-blocking)
+                await write_queue.update_run_metrics(run.id, update_data)
 
                 logger.info(
                     "Heartbeat run=%s stage=%s queries=%s fetched=%s parsed=%s startups=%s clusters=%s progress=%s%%",
                     run.id,
                     run.current_stage,
-                    run.queries_generated,
-                    run.pages_fetched,
-                    run.pages_parsed,
-                    run.startups_extracted,
-                    run.clusters_formed,
-                    run.progress_percent,
+                    metrics["queries"],
+                    metrics["pages_fetched"],
+                    metrics["pages_parsed"],
+                    metrics["startups"],
+                    metrics["clusters"],
+                    progress_percent,
                 )
-
-            session.commit()
 
     def _collect_metrics(self, session, run_id: int) -> dict:
         queries = self._scalar(

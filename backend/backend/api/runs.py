@@ -206,3 +206,47 @@ async def create_continuous_run(
     return _serialize_run(run)
 
 
+@router.post("/runs/{run_id}/cancel", response_model=RunResponse)
+async def cancel_run(run_id: int, session: Session = Depends(get_session)):
+    """Cancel a pending or running run"""
+    run = session.get(Run, run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    
+    if run.status == RunStatus.COMPLETED:
+        raise HTTPException(status_code=400, detail="Cannot cancel a completed run")
+    if run.status == RunStatus.FAILED:
+        raise HTTPException(status_code=400, detail="Cannot cancel a failed run")
+    if run.status == RunStatus.CANCELLED:
+        raise HTTPException(status_code=400, detail="Run is already cancelled")
+    
+    run.status = RunStatus.CANCELLED
+    run.current_stage = "cancelled"
+    run.completed_at = datetime.utcnow()
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    
+    logger.info("Run %s cancelled", run_id)
+    return _serialize_run(run)
+
+
+@router.delete("/runs/{run_id}")
+async def delete_run(run_id: int, session: Session = Depends(get_session)):
+    """Delete a run and all its associated data"""
+    run = session.get(Run, run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    
+    if run.status == RunStatus.RUNNING:
+        raise HTTPException(status_code=400, detail="Cannot delete a running run. Cancel it first.")
+    
+    # SQLModel relationships with cascade="all, delete-orphan" will handle deletion
+    # of related records (search_queries, startups, concepts, manual_reviews, etc.)
+    session.delete(run)
+    session.commit()
+    
+    logger.info("Run %s deleted", run_id)
+    return {"message": f"Run {run_id} deleted successfully"}
+
+

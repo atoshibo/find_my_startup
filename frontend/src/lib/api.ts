@@ -13,7 +13,7 @@ export interface Run {
   id: number
   created_at: string
   updated_at: string
-  status: 'pending' | 'running' | 'completed' | 'failed'
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled'
   current_stage: string
   progress_percent: number
   stage_timings: Record<
@@ -85,5 +85,15 @@ export interface ManualReviewItem {
   status: 'pending' | 'resolved'
   notes?: string | null
   created_at?: string | null
+}
+
+// Helper functions for run operations
+export const cancelRun = async (runId: number): Promise<Run> => {
+  const response = await api.post<Run>(`/runs/${runId}/cancel`)
+  return response.data
+}
+
+export const deleteRun = async (runId: number): Promise<void> => {
+  await api.delete(`/runs/${runId}`)
 }
 

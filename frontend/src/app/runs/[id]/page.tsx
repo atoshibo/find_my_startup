@@ -1,9 +1,9 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { useParams } from 'next/navigation'
+import { useParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { api, Run, Concept, Startup, ManualReviewItem } from '@/lib/api'
+import { api, Run, Concept, Startup, ManualReviewItem, cancelRun, deleteRun } from '@/lib/api'
 
 export default function RunDetailPage() {
   const params = useParams()
@@ -15,6 +15,9 @@ export default function RunDetailPage() {
   const [loading, setLoading] = useState(true)
   const [activeTab, setActiveTab] = useState<'overview' | 'concepts' | 'startups' | 'manual'>('overview')
   const refreshRef = useRef<NodeJS.Timeout | null>(null)
+  const router = useRouter()
+  const [deleting, setDeleting] = useState(false)
+  const [cancelling, setCancelling] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -36,7 +39,7 @@ export default function RunDetailPage() {
 
           if (
             refreshRef.current &&
-            ['completed', 'failed'].includes(runRes.data.status)
+            ['completed', 'failed', 'cancelled'].includes(runRes.data.status)
           ) {
             clearInterval(refreshRef.current)
             refreshRef.current = null
@@ -86,16 +89,60 @@ export default function RunDetailPage() {
               run.status === 'completed' ? 'bg-green-100 text-green-800' :
               run.status === 'running' ? 'bg-blue-100 text-blue-800' :
               run.status === 'failed' ? 'bg-red-100 text-red-800' :
+              run.status === 'cancelled' ? 'bg-yellow-100 text-yellow-800' :
               'bg-gray-100 text-gray-800'
             }`}>
               {run.status}
             </span>
-            <a
-              href={`${process.env.NEXT_PUBLIC_API_URL}/api/v1/runs/${runId}/export/csv`}
-              className="text-primary-600 hover:text-primary-800 text-sm"
-            >
-              Export CSV
-            </a>
+            <div className="flex items-center gap-3">
+              {(run.status === 'pending' || run.status === 'running') && (
+                <button
+                  onClick={async () => {
+                    if (!confirm('Are you sure you want to cancel this run?')) return
+                    setCancelling(true)
+                    try {
+                      const updatedRun = await cancelRun(parseInt(runId))
+                      setRun(updatedRun)
+                    } catch (err) {
+                      console.error('Error cancelling run:', err)
+                      alert('Failed to cancel run')
+                    } finally {
+                      setCancelling(false)
+                    }
+                  }}
+                  disabled={cancelling}
+                  className="px-4 py-2 bg-orange-500 text-white rounded hover:bg-orange-600 disabled:opacity-50"
+                >
+                  {cancelling ? 'Cancelling...' : 'Cancel Run'}
+                </button>
+              )}
+              {run.status !== 'running' && (
+                <button
+                  onClick={async () => {
+                    if (!confirm('Are you sure you want to delete this run? This action cannot be undone.')) return
+                    setDeleting(true)
+                    try {
+                      await deleteRun(parseInt(runId))
+                      router.push('/runs')
+                    } catch (err: any) {
+                      console.error('Error deleting run:', err)
+                      alert(err.response?.data?.detail || 'Failed to delete run')
+                      setDeleting(false)
+                    }
+                  }}
+                  disabled={deleting}
+                  className="px-4 py-2 bg-red-500 text-white rounded hover:bg-red-600 disabled:opacity-50"
+                >
+                  {deleting ? 'Deleting...' : 'Delete Run'}
+                </button>
+              )}
+              <a
+                href={`${process.env.NEXT_PUBLIC_API_URL}/api/v1/runs/${runId}/export/csv`}
+                className="text-primary-600 hover:text-primary-800 text-sm"
+              >
+                Export CSV
+              </a>
+            </div>
           </div>
 
           <div className="mb-6">

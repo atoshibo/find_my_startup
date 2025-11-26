@@ -149,7 +149,7 @@ The test harness will create a run, wait for completion, export results, and gen
 
 ### Scaling & Parallelism
 
-- The worker process now spins up `WORKER_CONCURRENCY` (fallback `MAX_WORKERS`) asynchronous shards inside each container. Increase the value (or run `docker compose up --scale worker=4`) to fan out across languages/topics.
+- The worker process now spins up `WORKER_CONCURRENCY` (fallback `MAX_WORKERS`) asynchronous shards inside each container. Increase the value (or run `docker compose up --scale worker=4 -d`) to fan out across languages/topics.
 - Per-subsystem semaphores (`MAX_CONCURRENT_SEARCHES`, `MAX_CONCURRENT_FETCHES`, etc.) let you saturate the machine while still respecting robots.txt and per-domain throttling.
 
 ### Local Development

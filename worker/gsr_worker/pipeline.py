@@ -19,9 +19,15 @@ from gsr_worker.scoring.momentum import MomentumScorer
 from gsr_worker.scoring.replicability import ReplicabilityScorer
 from gsr_worker.continuous.auto_seeds import AutoSeedGenerator
 from gsr_worker.exporter import ExportWriter
+from gsr_worker.db.write_queue import get_write_queue
 from gsr_worker import settings
 
 logger = logging.getLogger(__name__)
+
+
+class RunCancelledError(Exception):
+    """Raised when a run is cancelled during processing"""
+    pass
 
 
 class DiscoveryPipeline:
@@ -38,6 +44,13 @@ class DiscoveryPipeline:
         self.replicability_scorer = ReplicabilityScorer()
         self.auto_seed_generator = AutoSeedGenerator()
         self.export_writer = ExportWriter()
+    
+    def _check_cancelled(self, run_id: int) -> None:
+        """Check if a run has been cancelled, raise RunCancelledError if so"""
+        with next(get_session()) as session:
+            run = session.get(models.Run, run_id)
+            if run and run.status == models.RunStatus.CANCELLED:
+                raise RunCancelledError(f"Run {run_id} was cancelled")
     
     async def process_run(self, run_id: int):
         """Process a complete discovery run"""
@@ -60,7 +73,7 @@ class DiscoveryPipeline:
 
             # Step 1 + 2 + 3 run concurrently
             logger.info("Step 1: Generating queries and searching")
-            self._note_stage_start(run_id, "search", set_current=True)
+            await self._note_stage_start(run_id, "search", set_current=True)
             search_task = asyncio.create_task(
                 self.search_orchestrator.process_run(
                     run_id,
@@ -72,29 +85,32 @@ class DiscoveryPipeline:
             )
             
             logger.info("Step 2: Fetching pages")
-            self._note_stage_start(run_id, "fetch")
+            await self._note_stage_start(run_id, "fetch")
             fetch_task = asyncio.create_task(
                 self.page_fetcher.process_run(run_id, run.strict_robots, search_done_event)
             )
             
             logger.info("Step 3: Extracting entities")
-            self._note_stage_start(run_id, "extract")
+            await self._note_stage_start(run_id, "extract")
             extract_task = asyncio.create_task(
                 self.entity_extractor.process_run(run_id, fetch_done_event)
             )
 
             await search_task
+            self._check_cancelled(run_id)
             search_done_event.set()
-            self._note_stage_complete(run_id, "search")
-            self._set_current_stage(run_id, "fetch")
+            await self._note_stage_complete(run_id, "search")
+            await self._set_current_stage(run_id, "fetch")
             
             await fetch_task
+            self._check_cancelled(run_id)
             fetch_done_event.set()
-            self._note_stage_complete(run_id, "fetch")
-            self._set_current_stage(run_id, "extract")
+            await self._note_stage_complete(run_id, "fetch")
+            await self._set_current_stage(run_id, "extract")
             
             await extract_task
-            self._note_stage_complete(run_id, "extract")
+            self._check_cancelled(run_id)
+            await self._note_stage_complete(run_id, "extract")
             
             # Step 3.5: Graph expansion from articles
             logger.info("Step 3.5: Expanding graph from articles")
@@ -103,7 +119,7 @@ class DiscoveryPipeline:
             expansion_queries = await graph_expander.process_article_pages(run_id)
             if expansion_queries > 0:
                 logger.info(f"Graph expansion created {expansion_queries} new queries, fetching...")
-                self._note_stage_start(run_id, "graph_expansion", set_current=True)
+                await self._note_stage_start(run_id, "graph_expansion", set_current=True)
                 # Re-fetch pages for expansion queries
                 expansion_search_done = asyncio.Event()
                 expansion_search_done.set()
@@ -116,8 +132,8 @@ class DiscoveryPipeline:
                 fetch_done_event = asyncio.Event()
                 fetch_done_event.set()
                 await self.entity_extractor.process_run(run_id, fetch_done_event)
-                self._note_stage_complete(run_id, "graph_expansion")
-                self._set_current_stage(run_id, "link")
+                await self._note_stage_complete(run_id, "graph_expansion")
+                await self._set_current_stage(run_id, "link")
             
             run.pages_parsed = len(session.exec(select(models.PageClean)
                 .select_from(models.PageClean)
@@ -135,50 +151,57 @@ class DiscoveryPipeline:
             session.commit()
 
             # Step 4: Entity linking
+            self._check_cancelled(run_id)
             logger.info("Step 4: Linking entities into canonicals")
-            self._note_stage_start(run_id, "link", set_current=True)
+            await self._note_stage_start(run_id, "link", set_current=True)
             await asyncio.to_thread(self.entity_linker.link_run, run_id)
             canonical_count = len(session.exec(
                 select(models.StartupCanonical).where(models.StartupCanonical.run_id == run_id)
             ).all())
             logger.info("Linked %s canonical startups", canonical_count)
-            self._note_stage_complete(run_id, "link")
+            await self._note_stage_complete(run_id, "link")
 
             # Step 5: Secondary signals
+            self._check_cancelled(run_id)
             logger.info("Step 5: Collecting secondary signals")
-            self._note_stage_start(run_id, "signals", set_current=True)
+            await self._note_stage_start(run_id, "signals", set_current=True)
             await self.secondary_signals.collect_for_run(run_id)
-            self._note_stage_complete(run_id, "signals")
+            await self._note_stage_complete(run_id, "signals")
 
             # Step 6: Momentum scoring
+            self._check_cancelled(run_id)
             logger.info("Step 6: Computing momentum scores")
-            self._note_stage_start(run_id, "momentum", set_current=True)
+            await self._note_stage_start(run_id, "momentum", set_current=True)
             await asyncio.to_thread(self.momentum_scorer.score_run, run_id)
-            self._note_stage_complete(run_id, "momentum")
+            await self._note_stage_complete(run_id, "momentum")
 
             # Step 7: Replicability scoring
+            self._check_cancelled(run_id)
             logger.info("Step 7: Estimating replicability")
-            self._note_stage_start(run_id, "replicability", set_current=True)
+            await self._note_stage_start(run_id, "replicability", set_current=True)
             await self.replicability_scorer.score_run(run_id)
-            self._note_stage_complete(run_id, "replicability")
+            await self._note_stage_complete(run_id, "replicability")
             
             # Step 8: Cluster concepts
+            self._check_cancelled(run_id)
             logger.info("Step 8: Clustering concepts")
-            self._note_stage_start(run_id, "cluster", set_current=True)
+            await self._note_stage_start(run_id, "cluster", set_current=True)
             await self.concept_clusterer.process_run(run_id)
             
-            run.clusters_formed = len(session.exec(select(models.ConceptCluster).where(
+            clusters_count = len(session.exec(select(models.ConceptCluster).where(
                 models.ConceptCluster.run_id == run_id
             )).all())
-            session.add(run)
-            session.commit()
-            self._note_stage_complete(run_id, "cluster")
+            # Use queue for clusters_formed update
+            write_queue = get_write_queue()
+            await write_queue.update_run(run_id, {"clusters_formed": clusters_count})
+            await self._note_stage_complete(run_id, "cluster")
 
             # Step 9: Materialize exports
+            self._check_cancelled(run_id)
             logger.info("Step 9: Writing exports")
-            self._note_stage_start(run_id, "export", set_current=True)
+            await self._note_stage_start(run_id, "export", set_current=True)
             await asyncio.to_thread(self.export_writer.write_all, run_id)
-            self._note_stage_complete(run_id, "export")
+            await self._note_stage_complete(run_id, "export")
             
             logger.info(f"Discovery run {run_id} completed successfully")
 
@@ -233,42 +256,46 @@ class DiscoveryPipeline:
             logger.debug("Failed to deserialize stage timings %s", raw)
         return {}
 
-    def _note_stage_start(self, run_id: int, stage: str, set_current: bool = False):
-        self._update_stage_timing(run_id, stage, "started_at", set_current)
+    async def _note_stage_start(self, run_id: int, stage: str, set_current: bool = False):
+        await self._update_stage_timing(run_id, stage, "started_at", set_current)
 
-    def _note_stage_complete(self, run_id: int, stage: str):
-        self._update_stage_timing(run_id, stage, "completed_at", False)
+    async def _note_stage_complete(self, run_id: int, stage: str):
+        await self._update_stage_timing(run_id, stage, "completed_at", False)
 
-    def _set_current_stage(self, run_id: int, stage: str):
-        with next(get_session()) as session:
-            run = session.get(models.Run, run_id)
-            if not run:
-                return
-            run.current_stage = stage
-            run.updated_at = datetime.utcnow()
-            session.add(run)
-            session.commit()
+    async def _set_current_stage(self, run_id: int, stage: str):
+        """Set current stage using write queue"""
+        write_queue = get_write_queue()
+        await write_queue.update_run(run_id, {
+            "current_stage": stage,
+        })
 
-    def _update_stage_timing(
+    async def _update_stage_timing(
         self,
         run_id: int,
         stage: str,
         field: str,
         set_current: bool,
     ):
+        """Update stage timing using write queue"""
+        # Read current timings first
         with next(get_session()) as session:
             run = session.get(models.Run, run_id)
             if not run:
                 return
             timings = self._deserialize_stage_timings(run.stage_timings)
-            stage_entry = timings.get(stage, {})
-            if field not in stage_entry:
-                stage_entry[field] = datetime.utcnow().isoformat()
-            timings[stage] = stage_entry
-            run.stage_timings = json.dumps(timings)
-            if set_current:
-                run.current_stage = stage
-            run.updated_at = datetime.utcnow()
-            session.add(run)
-            session.commit()
+        
+        # Update timings
+        stage_entry = timings.get(stage, {})
+        if field not in stage_entry:
+            stage_entry[field] = datetime.utcnow().isoformat()
+        timings[stage] = stage_entry
+        
+        # Queue the update
+        write_queue = get_write_queue()
+        updates = {
+            "stage_timings": json.dumps(timings),
+        }
+        if set_current:
+            updates["current_stage"] = stage
+        await write_queue.update_run(run_id, updates)
 
