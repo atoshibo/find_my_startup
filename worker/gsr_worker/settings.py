@@ -94,11 +94,15 @@ MAX_AUTO_RUNS_PER_CYCLE = _env_int("MAX_AUTO_RUNS_PER_CYCLE", 12)
 CORE_LANGUAGES = _env_list("CORE_LANGUAGES", AVAILABLE_LANGUAGES)
 EXPLORATION_LANGUAGES = CORE_LANGUAGES[:]
 
+# Free Mode configuration
+FREE_MODE = os.getenv("FREE_MODE", "false").lower() == "true"
+
 # Embeddings configuration
 EMBEDDING_PROVIDER = os.getenv(
-    "EMBEDDING_PROVIDER", "mistral" if os.getenv("MISTRAL_API_KEY") else "local"
+    "EMBEDDING_PROVIDER", "local" if FREE_MODE else ("mistral" if os.getenv("MISTRAL_API_KEY") else "local")
 ).lower()
 MISTRAL_EMBED_MODEL = os.getenv("MISTRAL_EMBED_MODEL", "mistral-embed")
 EMBED_BATCH_SIZE = _env_int("EMBED_BATCH_SIZE", 32)
 EMBED_CONCURRENCY = _env_int("EMBED_CONCURRENCY", 4)
+LOCAL_EMBED_MODEL = os.getenv("LOCAL_EMBED_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 

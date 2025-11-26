@@ -21,6 +21,23 @@ try:  # pragma: no cover - optional dependency
 except ImportError:
     OpenAIClientLib = None
 
+# Lazy import to avoid crashing worker if dependencies are missing
+SENTENCE_TRANSFORMERS_AVAILABLE = None
+SentenceTransformer = None
+
+def _check_sentence_transformers():
+    """Lazy check for sentence-transformers availability"""
+    global SENTENCE_TRANSFORMERS_AVAILABLE, SentenceTransformer
+    if SENTENCE_TRANSFORMERS_AVAILABLE is None:
+        try:
+            from sentence_transformers import SentenceTransformer as ST
+            SentenceTransformer = ST
+            SENTENCE_TRANSFORMERS_AVAILABLE = True
+        except ImportError:  # pragma: no cover
+            SentenceTransformer = None
+            SENTENCE_TRANSFORMERS_AVAILABLE = False
+    return SENTENCE_TRANSFORMERS_AVAILABLE
+
 
 class BaseEmbeddingClient(ABC):
     """Interface for embedding providers."""
@@ -90,16 +107,88 @@ class OpenAIEmbeddingClient(BaseEmbeddingClient):
         return embeddings
 
 
+class LocalEmbeddingClient(BaseEmbeddingClient):
+    """Local embedding client using sentence-transformers (CPU-friendly)"""
+    
+    def __init__(self):
+        self.model_name = settings.LOCAL_EMBED_MODEL
+        self._model = None
+        self._cache_dir = os.path.join(os.path.expanduser("~"), ".cache", "sentence-transformers")
+        
+        # Lazy import check
+        if _check_sentence_transformers():
+            try:
+                logger.info("Loading local embedding model: %s", self.model_name)
+                self._model = SentenceTransformer(
+                    self.model_name,
+                    cache_folder=self._cache_dir
+                )
+                logger.info("Local embedding model loaded successfully")
+            except Exception as exc:
+                logger.error("Failed to load local embedding model: %s", exc)
+                self._model = None
+        else:
+            logger.warning("sentence-transformers not available. Install with: pip install sentence-transformers torch")
+    
+    def is_available(self) -> bool:
+        return self._model is not None
+    
+    def embed_texts(self, texts: Sequence[str]) -> List[List[float]]:
+        if not self.is_available():
+            raise ValueError("Local embedding client unavailable")
+        
+        if not texts:
+            return []
+        
+        try:
+            # Convert to list if needed
+            text_list = list(texts)
+            # Generate embeddings (works on CPU, can use GPU if available)
+            embeddings = self._model.encode(
+                text_list,
+                show_progress_bar=False,
+                convert_to_numpy=True,
+                batch_size=settings.EMBED_BATCH_SIZE
+            )
+            # Convert numpy array to list of lists
+            return embeddings.tolist()
+        except Exception as exc:
+            logger.error("Error generating local embeddings: %s", exc)
+            raise
+
+
 def get_embedding_client() -> BaseEmbeddingClient:
     """
     Get an embedding client with fallback chain:
-    1. Try configured provider (mistral/openai)
-    2. Try the other API provider as fallback
-    Raises ValueError if no API key is configured.
+    In FREE_MODE:
+        1. Try local embeddings (sentence-transformers)
+        2. Try Mistral/OpenAI if available (but warn)
+    In paid mode:
+        1. Try configured provider (mistral/openai/local)
+        2. Try local as fallback
+        3. Try other API providers as fallback
+    
+    Raises ValueError only if all providers fail.
     """
     provider = settings.EMBEDDING_PROVIDER.lower()
-
+    
+    # In free mode, prioritize local embeddings
+    if settings.FREE_MODE:
+        logger.info("FREE_MODE: Prioritizing local embeddings")
+        local_client = LocalEmbeddingClient()
+        if local_client.is_available():
+            logger.info("Using local embeddings (FREE_MODE)")
+            return local_client
+        logger.warning("Local embeddings unavailable in FREE_MODE, trying API fallbacks")
+    
     # Try configured provider first
+    if provider == "local":
+        client = LocalEmbeddingClient()
+        if client.is_available():
+            logger.info("Using local embeddings")
+            return client
+        logger.warning("Local embeddings unavailable, trying fallbacks")
+    
     if provider == "mistral":
         client = MistralEmbeddingClient()
         if client.is_available():
@@ -114,24 +203,39 @@ def get_embedding_client() -> BaseEmbeddingClient:
             return client
         logger.warning("OpenAI embeddings unavailable, trying fallbacks")
 
-    if provider not in {"mistral", "openai"}:
-        logger.warning("Unknown embedding provider %s, defaulting to Mistral", provider)
-        provider = "mistral"
-
-    fallback_chain = (
-        [MistralEmbeddingClient, OpenAIEmbeddingClient]
-        if provider == "mistral"
-        else [OpenAIEmbeddingClient, MistralEmbeddingClient]
-    )
+    # Fallback chain: try local, then API providers
+    fallback_chain = [
+        LocalEmbeddingClient,
+        MistralEmbeddingClient,
+        OpenAIEmbeddingClient,
+    ]
+    
+    # Remove already-tried provider from fallback
+    if provider == "local":
+        fallback_chain.remove(LocalEmbeddingClient)
+    elif provider == "mistral":
+        fallback_chain.remove(MistralEmbeddingClient)
+    elif provider == "openai":
+        fallback_chain.remove(OpenAIEmbeddingClient)
 
     for factory in fallback_chain:
         client = factory()
         if client.is_available():
+            logger.info("Using fallback embedding provider: %s", factory.__name__)
             return client
 
+    # Last resort: if FREE_MODE and local failed, still try to return local with warning
+    if settings.FREE_MODE:
+        logger.error(
+            "FREE_MODE: No embedding provider available. "
+            "Please install sentence-transformers: pip install sentence-transformers torch"
+        )
+    
     raise ValueError(
         "No embedding provider available. "
-        "Please configure MISTRAL_API_KEY or OPENAI_API_KEY."
+        "Options: "
+        "1. Install sentence-transformers for local embeddings: pip install sentence-transformers torch"
+        "2. Configure MISTRAL_API_KEY or OPENAI_API_KEY for API embeddings"
     )
 
 

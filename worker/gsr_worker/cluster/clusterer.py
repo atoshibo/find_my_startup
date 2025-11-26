@@ -49,8 +49,9 @@ class ConceptClusterer:
     def __init__(self):
         try:
             self.embedding_client: BaseEmbeddingClient = get_embedding_client()
+            logger.info("Embedding client initialized: %s", self.embedding_client.__class__.__name__)
         except ValueError as exc:
-            logger.error("Embedding client unavailable: %s", exc)
+            logger.warning("Embedding client unavailable: %s. Clustering will be skipped.", exc)
             self.embedding_client = None
     
     def cluster_startups(self, startups: List[models.StartupExtracted]) -> Dict[int, List[int]]:
@@ -239,7 +240,14 @@ class ConceptClusterer:
             startups = session.exec(statement).all()
             
             if len(startups) < 2:
-                logger.warning(f"Not enough startups ({len(startups)}) to cluster for run {run_id}")
+                logger.warning(f"Not enough startups ({len(startups)}) to cluster for run {run_id}. Skipping clustering.")
+                return
+            
+            if not self.embedding_client:
+                logger.warning(
+                    f"No embedding provider available for run {run_id}. "
+                    "Clustering skipped. Startups will still be extracted and available."
+                )
                 return
             
             logger.info(f"Clustering {len(startups)} startups for run {run_id}")
@@ -248,7 +256,7 @@ class ConceptClusterer:
             clusters = self.cluster_startups(startups)
             
             if not clusters:
-                logger.warning(f"No clusters formed for run {run_id}")
+                logger.warning(f"No clusters formed for run {run_id} (startups may be too diverse)")
                 return
             
             # Rank concepts

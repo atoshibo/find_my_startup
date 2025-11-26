@@ -6,8 +6,10 @@ from datetime import datetime
 from backend.db.database import get_session
 from backend.db.models import Run, RunStatus
 import json
+import logging
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_CORE_LANGUAGES = ["en", "fr", "ru"]
@@ -23,6 +25,7 @@ class RunCreate(BaseModel):
     strict_robots: bool = True
     continuous_auto: bool = False
     auto_seed_sources: Optional[List[str]] = None
+    free_mode: Optional[bool] = None  # If None, uses global FREE_MODE setting
 
 
 class RunResponse(BaseModel):
@@ -147,6 +150,58 @@ async def get_run(run_id: int, session: Session = Depends(get_session)):
     run = session.get(Run, run_id)
     if not run:
         raise HTTPException(status_code=404, detail="Run not found")
+    
+    return _serialize_run(run)
+
+
+@router.post("/runs/continuous", response_model=RunResponse)
+async def create_continuous_run(
+    run_data: RunCreate,
+    session: Session = Depends(get_session)
+):
+    """
+    Create a continuous mode run.
+    In continuous mode, the system will automatically generate seed topics
+    from previous successful runs or configured sources.
+    """
+    import os
+    
+    # Set continuous_auto to True
+    run_data.continuous_auto = True
+    
+    # If free_mode is not specified, use global setting
+    if run_data.free_mode is None:
+        run_data.free_mode = os.getenv("FREE_MODE", "false").lower() == "true"
+    
+    # In free mode, reduce limits
+    if run_data.free_mode:
+        if run_data.max_pages_per_query > 5:
+            run_data.max_pages_per_query = 5
+        logger.info("Creating continuous run in FREE_MODE")
+    
+    # Use provided seed topics or empty list (will be auto-generated)
+    seed_topics = run_data.seed_topics or []
+    core_languages = run_data.languages_core or run_data.languages or DEFAULT_CORE_LANGUAGES
+    explore_languages = run_data.languages_explore or []
+    auto_sources = run_data.auto_seed_sources
+
+    if not core_languages:
+        raise HTTPException(status_code=400, detail="At least one core language must be selected")
+
+    run = Run(
+        seed_topics=json.dumps(seed_topics),
+        max_pages_per_query=run_data.max_pages_per_query,
+        languages=json.dumps(core_languages),
+        languages_core=json.dumps(core_languages),
+        languages_explore=json.dumps(explore_languages),
+        strict_robots=run_data.strict_robots,
+        continuous_auto=True,
+        auto_seed_sources=json.dumps(auto_sources) if auto_sources else None,
+        status=RunStatus.PENDING
+    )
+    session.add(run)
+    session.commit()
+    session.refresh(run)
     
     return _serialize_run(run)
 

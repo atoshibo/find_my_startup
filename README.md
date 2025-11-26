@@ -78,11 +78,56 @@ docker-compose up -d
 - Backend API: http://localhost:8000
 - API Docs: http://localhost:8000/docs
 
+### Free Mode (No Paid APIs Required)
+
+You can run Global Startup Radar entirely in **Free Mode** without any paid API keys:
+
+1. **Set Free Mode** in your `.env`:
+   ```env
+   FREE_MODE=true
+   ```
+
+2. **Free Mode Features**:
+   - Uses only free search providers: **Hacker News Algolia** and **GitHub Search API**
+   - Uses **local embeddings** (sentence-transformers) instead of paid API embeddings
+   - Automatically reduces limits to avoid rate limits (max 5 pages per query, max 100 queries per run)
+   - All other features work the same (extraction, clustering, scoring)
+
+3. **Limitations in Free Mode**:
+   - Lower rate limits (GitHub: 60 requests/hour without token, 5000/hour with `GITHUB_TOKEN`)
+   - Fewer results per query (max 5 pages vs 10+ in paid mode)
+   - Local embeddings require `sentence-transformers` and `torch` (installed automatically)
+   - Clustering may be skipped if embeddings fail to load
+
+4. **Running in Free Mode**:
+   ```bash
+   # Set in .env
+   FREE_MODE=true
+   
+   # Optional: Add GitHub token for higher rate limits
+   GITHUB_TOKEN=your_github_token_here
+   
+   # Start services
+   docker-compose up -d
+   ```
+
+5. **Testing Free Mode**:
+   ```bash
+   # Run the end-to-end test harness
+   python tools/test_end_to_end_free_mode.py \
+     --seed-topics "retail tech" "AI compliance" \
+     --free-mode
+   ```
+
+The test harness will create a run, wait for completion, export results, and generate a detailed test report (`TEST_REPORT_FREE_MODE.md`).
+
 ### LLM Providers
 
 - **Default**: Mistral GPT (chat + `mistral-embed` for embeddings) using `MISTRAL_API_KEY`.
 - **Optional**: OpenAI (`OPENAI_API_KEY`) – switch via `LLM_PROVIDER=openai`.
-- **Embeddings**: Mistral by default (set `MISTRAL_API_KEY`). Set `EMBEDDING_PROVIDER=openai` for OpenAI embeddings. Local models are no longer supported in this refactor to keep the stack deterministic.
+- **Embeddings**: 
+  - In **Free Mode**: Local embeddings using `sentence-transformers` (CPU-friendly, no API key required)
+  - In **Paid Mode**: Mistral by default (set `MISTRAL_API_KEY`). Set `EMBEDDING_PROVIDER=openai` for OpenAI embeddings.
 
 ### Blocked / Robots Policy
 
@@ -258,6 +303,36 @@ All data is stored locally:
 3. **Entity Extractor**: Uses LLM to extract structured startup data
 4. **Concept Clustering**: Groups startups by concept using embeddings
 5. **Ranking System**: Ranks concepts by traction, replicability, and market size
+
+## Continuous Mode
+
+The system supports **continuous autonomous mode** where it automatically generates seed topics and runs discovery periodically:
+
+1. **Enable Continuous Mode**:
+   ```env
+   CONTINUOUS_MODE=true
+   RUN_INTERVAL_MINUTES=180  # Run every 3 hours
+   ```
+
+2. **Create a Continuous Run via API**:
+   ```bash
+   curl -X POST http://localhost:8000/api/v1/runs/continuous \
+     -H "Content-Type: application/json" \
+     -d '{
+       "languages_core": ["en"],
+       "max_pages_per_query": 5,
+       "strict_robots": true,
+       "free_mode": true
+     }'
+   ```
+
+3. **Auto-Seed Sources**: Configure which sources to use for automatic topic generation:
+   ```env
+   AUTO_SEED_SOURCES=producthunt,hn,github,news
+   AUTO_SEED_MAX_TOPICS=30
+   ```
+
+The worker will automatically process pending continuous runs and generate new topics from successful previous runs.
 
 ## Adding a New Search Provider
 
@@ -467,5 +542,6 @@ MIT
 
 Contributions welcome! Please ensure all tests pass and code follows the existing style.
 
-#   f i n d _ m y _ s t a r t u p  
+#   f i n d _ m y _ s t a r t u p 
+ 
  

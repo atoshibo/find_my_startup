@@ -280,3 +280,97 @@ async def export_clusters_csv(run_id: int, session: Session = Depends(get_sessio
     )
 
 
+@router.get("/runs/{run_id}/export/startups.json")
+async def export_startups_json(run_id: int, session: Session = Depends(get_session)):
+    """Export run startups as JSON"""
+    from fastapi.responses import JSONResponse
+    
+    run = session.get(Run, run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    
+    # Get all startups
+    statement = select(StartupExtracted).where(StartupExtracted.run_id == run_id)
+    startups = session.exec(statement).all()
+    
+    canonical_ids = [s.canonical_id for s in startups if s.canonical_id]
+    canonical_map = {}
+    momentum_map = {}
+    replicability_map = {}
+    if canonical_ids:
+        canonicals = session.exec(
+            select(StartupCanonical).where(StartupCanonical.id.in_(canonical_ids))
+        ).all()
+        canonical_map = {c.id: c for c in canonicals}
+        momentum = session.exec(
+            select(MomentumScore).where(MomentumScore.canonical_id.in_(canonical_ids))
+        ).all()
+        replicability = session.exec(
+            select(ReplicabilityScore).where(ReplicabilityScore.canonical_id.in_(canonical_ids))
+        ).all()
+        momentum_map = {m.canonical_id: m.total_score for m in momentum}
+        replicability_map = {
+            r.canonical_id: (r.score, r.can_build_under_100k) for r in replicability
+        }
+
+    data = []
+    for startup in startups:
+        canonical = canonical_map.get(startup.canonical_id)
+        rep_score, rep_flag = replicability_map.get(startup.canonical_id, (None, None))
+        data.append({
+            "id": startup.id,
+            "startup_name": startup.startup_name,
+            "canonical_name": canonical.canonical_name if canonical else None,
+            "concept_label": startup.concept_label,
+            "sector": startup.sector,
+            "business_model": startup.price_or_business_model,
+            "description": startup.short_description,
+            "traction_signals": json.loads(startup.traction_signals) if startup.traction_signals else {},
+            "funding_signals": json.loads(startup.funding_signals) if startup.funding_signals else {},
+            "geo": json.loads(startup.geo) if startup.geo else [],
+            "source_urls": json.loads(startup.source_urls) if startup.source_urls else [],
+            "confidence_score": startup.confidence_score,
+            "momentum_score": momentum_map.get(startup.canonical_id),
+            "replicability_score": rep_score,
+            "can_build_under_100k": rep_flag,
+        })
+    
+    return JSONResponse(content=data)
+
+
+@router.get("/runs/{run_id}/export/concepts.json")
+async def export_concepts_json(run_id: int, session: Session = Depends(get_session)):
+    """Export concept clusters as JSON"""
+    from fastapi.responses import JSONResponse
+    
+    run = session.get(Run, run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Run not found")
+    
+    # Get all concept clusters
+    statement = select(ConceptCluster).where(ConceptCluster.run_id == run_id)
+    concepts = session.exec(statement).all()
+    
+    data = []
+    for concept in concepts:
+        competitor_examples = json.loads(concept.competitor_examples) if concept.competitor_examples else []
+        startup_ids = json.loads(concept.startup_ids) if concept.startup_ids else []
+        data.append({
+            "id": concept.id,
+            "concept_name": concept.concept_name,
+            "domain": concept.domain,
+            "business_model": concept.business_model,
+            "description": concept.description,
+            "market_size_proxy": concept.market_size_proxy,
+            "competition_difficulty": concept.competition_difficulty,
+            "competitor_examples": competitor_examples,
+            "momentum_score": concept.momentum_score,
+            "replicability_score": concept.replicability_score,
+            "traction_confidence": concept.traction_confidence,
+            "startup_count": len(startup_ids),
+            "startup_ids": startup_ids,
+        })
+    
+    return JSONResponse(content=data)
+
+

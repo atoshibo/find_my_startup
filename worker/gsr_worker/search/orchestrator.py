@@ -16,6 +16,7 @@ from gsr_worker.search.providers import (
     BraveProvider,
     BingProvider,
     HackerNewsProvider,
+    GitHubProvider,
 )
 from gsr_worker.search.base import SearchResult
 from gsr_worker import settings
@@ -28,15 +29,39 @@ class SearchOrchestrator:
     
     def __init__(self):
         self.query_generator = QueryGenerator()
-        self.providers = [
+        
+        # Define all providers
+        all_providers = [
             SerpAPIProvider(),
             TavilyProvider(),
             BraveProvider(),
             BingProvider(),
-            HackerNewsProvider(),  # keyless fallback
+            HackerNewsProvider(),
+            GitHubProvider(),
         ]
+        
+        # Filter providers based on FREE_MODE
+        if settings.FREE_MODE:
+            # In free mode, only use providers that don't require paid API keys
+            free_providers = [
+                HackerNewsProvider(),
+                GitHubProvider(),
+            ]
+            self.providers = free_providers
+            logger.info(
+                "FREE_MODE enabled: Using only free providers (HN Algolia, GitHub). "
+                "Paid providers (SerpAPI, Tavily, Brave, Bing) are disabled."
+            )
+        else:
+            # In paid mode, use all providers that are available
+            self.providers = all_providers
+            logger.info("FREE_MODE disabled: Using all available providers")
+        
+        # Filter to only available providers
         self.available_providers = [p for p in self.providers if p.is_available()]
+        
         if not self.available_providers:
+            # Last resort fallback
             fallback = HackerNewsProvider()
             self.available_providers = [fallback]
             logger.warning(
@@ -44,7 +69,13 @@ class SearchOrchestrator:
                 fallback.__class__.__name__,
             )
         else:
-            logger.info(f"Using {len(self.available_providers)} search provider(s)")
+            provider_names = [p.__class__.__name__ for p in self.available_providers]
+            logger.info(
+                "Using %s search provider(s): %s",
+                len(self.available_providers),
+                ", ".join(provider_names)
+            )
+        
         self.search_semaphore = asyncio.Semaphore(settings.MAX_CONCURRENT_SEARCHES)
     
     async def process_run(
@@ -56,6 +87,13 @@ class SearchOrchestrator:
         max_pages_per_query: int,
     ):
         """Process search for a discovery run"""
+        # In free mode, reduce max_pages_per_query to avoid rate limits
+        if settings.FREE_MODE:
+            max_pages_per_query = min(max_pages_per_query, 5)
+            logger.info(
+                "FREE_MODE: Limiting max_pages_per_query to %s",
+                max_pages_per_query
+            )
         with next(get_session()) as session:
             run = session.get(models.Run, run_id)
             if not run:
@@ -63,6 +101,15 @@ class SearchOrchestrator:
             
             # Generate queries
             queries = self.query_generator.generate_queries(seed_topics, core_languages, explore_languages)
+            
+            # In free mode, limit query count to avoid hitting rate limits
+            if settings.FREE_MODE and len(queries) > 100:
+                logger.info(
+                    "FREE_MODE: Limiting queries from %s to 100 to avoid rate limits",
+                    len(queries)
+                )
+                queries = queries[:100]
+            
             logger.info(
                 "Generated %s queries for run %s across core=%s explore=%s",
                 len(queries),
